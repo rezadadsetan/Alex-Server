@@ -3,7 +3,43 @@ import json,re,sys,subprocess,secrets,pathlib,fcntl
 lock=open('/run/rdnet-se.lock','w')
 fcntl.flock(lock,fcntl.LOCK_EX)
 args=json.loads(sys.stdin.readline(512))
-if not isinstance(args,list) or not args or args[0] not in ('wg-add','wg-list','l2tp-add','l2tp-list'):
+if not isinstance(args,list) or not args:
+    sys.exit(1)
+if args[0] in ('vless-list','vless-add'):
+    import urllib.request,urllib.parse,time,uuid
+    token=pathlib.Path('/root/se-api').read_text().split()[-1]
+    def api(path,body=None):
+        req=urllib.request.Request('http://127.0.0.1:20530/rdnet/panel/api/'+path,
+            data=json.dumps(body).encode() if body else None,
+            headers={'Authorization':'Bearer '+token,'Content-Type':'application/json'})
+        with urllib.request.urlopen(req,timeout=6) as response:
+            result=json.load(response)
+        if not result['success']:
+            raise ValueError('Panel rejected request')
+        return result.get('obj')
+    def inbound():
+        return next(x for x in api('inbounds/list') if x['protocol']=='vless' and x['port']==2053)
+    entry=inbound()
+    names=[c['email'] for c in entry['settings']['clients']]
+    if args[0]=='vless-list':
+        print(json.dumps({'users':names}))
+        sys.exit()
+    op,name,gb,days,limit=args
+    if not re.fullmatch('[a-zA-Z0-9._@-]{1,48}',name) or name in names:
+        sys.exit(1)
+    if gb not in (0,50,100,200) or days not in (0,7,15,30,60,90) or limit not in (0,1,2):
+        sys.exit(1)
+    reality=entry['streamSettings']['realitySettings']
+    query=urllib.parse.urlencode(dict(type='tcp',security='reality',encryption='none',fp='chrome',
+        pbk=reality['settings']['publicKey'],sid=reality['shortIds'][0],sni=reality['serverNames'][0]))
+    client=dict(email=name,id=str(uuid.uuid4()),enable=True,totalGB=gb*1073741824,
+        expiryTime=int((time.time()+86400*days)*1000) if days else 0,limitIp=limit,subId=secrets.token_hex(8))
+    api('clients/add',dict(client=client,inboundIds=[entry['id']]))
+    saved=next(c for c in inbound()['settings']['clients'] if c['email']==name)
+    print(json.dumps(dict(id=saved['id'],query=query,port=entry['port'],gb=saved['totalGB']//1073741824,limit=saved['limitIp'])))
+    sys.exit()
+
+if not isinstance(args,list) or args[0] not in ('wg-add','wg-list','l2tp-add','l2tp-list'):
     sys.exit(1)
 if len(args)!=(2 if args[0].endswith('add') else 1):
     sys.exit(1)

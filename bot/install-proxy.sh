@@ -77,7 +77,7 @@ PY
 for module in rdnet_proxy_store.py rdnet_proxy_server.py rdnet_proxy_admin.py; do
   install -o root -g root -m 644 "$HERE/$module" /opt/rdnet-proxy/
 done
-install -o root -g root -m 644 "$HERE/rdnet_proxy_store.py" "$HERE/rdnet_proxy_ui.py" /opt/rdnet-bot/
+install -o root -g root -m 644 "$HERE/rdnet_proxy_store.py" "$HERE/rdnet_proxy_ui.py" "$HERE/rdnet_speed.py" /opt/rdnet-bot/
 install -o root -g root -m 644 "$HERE/rdnet_bot.py" /opt/rdnet-bot/rdnet_bot.py
 # Isolated interpreter ignores caller-controlled Python environment variables.
 printf '%s\n' '#!/bin/sh' 'exec /usr/bin/python3 -I /opt/rdnet-proxy/rdnet_proxy_admin.py' > /usr/local/sbin/rdnet-proxy-admin

@@ -163,16 +163,48 @@ def link_report():
     except (OSError,ValueError,KeyError,TypeError):
         return ("unknown",False,False,False), "⚠️ گزارش پایش مسیر به‌روز نیست"
 
+from rdnet_speed import speed_test
+route_choice = Path("/var/lib/rdnet-bot/route-choice")
+speed_lock = asyncio.Lock()
+
+def preferred():
+    return "WireGuard" if route_choice.exists() and route_choice.read_text().strip()=="wg" else "Reality"
+
+def route_keys():
+    return InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text="انتخاب Reality",callback_data="link:reality"),
+         InlineKeyboardButton(text="انتخاب WireGuard",callback_data="link:wg")],
+        [InlineKeyboardButton(text="🚀 تست سرعت ۳ × ۱۰ مگابایت",callback_data="link:speed")],
+        [InlineKeyboardButton(text="🔄 وضعیت",callback_data="link:status")]])
+
+def route_text():
+    return link_report()[1]+"\nاولویت پنل • "+preferred()
+
 @dp.message(Command("route"))
 async def route_status(m:Message):
     if is_admin(m.from_user.id) and m.chat.type=="private":
-        await m.answer(link_report()[1])
+        await m.answer(route_text(),reply_markup=route_keys())
 
-@dp.callback_query(F.data=="link:status")
+@dp.callback_query(F.data.startswith("link:"))
 async def route_button(q:CallbackQuery):
-    if is_admin(q.from_user.id) and q.message.chat.type=="private":
-        await q.message.answer(link_report()[1])
+    if not is_admin(q.from_user.id) or q.message.chat.type!="private":
+        return await q.answer("دسترسی ندارید",show_alert=True)
+    choice=q.data.split(":")[1]
+    if choice=="speed" and speed_lock.locked():
+        return await q.answer("تست در حال اجراست")
     await q.answer()
+    if choice in ("wg","reality"):
+        tmp=route_choice.with_suffix(".tmp")
+        tmp.write_text(choice)
+        tmp.replace(route_choice)
+        return await q.message.answer("اولویت پنل ثبت شد. بعد از بررسی سلامت، مسیر تغییر می‌کند.\n"+route_text(),reply_markup=route_keys())
+    if choice=="speed":
+        async with speed_lock:
+            await q.message.answer("در حال دانلود سه فایل ۱۰ مگابایتی به ترتیب WireGuard، Reality و پنل")
+            result=await speed_test()
+            return await q.message.answer("سرعت دانلود و زمان اولین بایت\n"+result+"\nمسیر فعلی پنل • "+link_report()[0][0],reply_markup=route_keys())
+    await q.message.answer(route_text(),reply_markup=route_keys())
+
 
 async def link_alerts():
     previous = None
@@ -181,11 +213,11 @@ async def link_alerts():
         try:
             status,text = link_report()
             if status == candidate and status != previous:
-                if previous is not None or status != ("WireGuard",True,True,True):
+                if previous is not None or status != (preferred(),True,True,True):
                     with db() as c:
                         owner = c.execute("SELECT tg_id FROM users WHERE role='owner'").fetchone()
                     if owner:
-                        heading = "✅ مسیر اصلی برقرار است" if status == ("WireGuard",True,True,True) else "⚠️ تغییر وضعیت مسیر"
+                        heading = "✅ مسیر اصلی برقرار است" if status == (preferred(),True,True,True) else "⚠️ تغییر وضعیت مسیر"
                         await bot.send_message(owner[0],heading+"\n"+text)
                 previous = status
             candidate = status
@@ -210,21 +242,25 @@ async def select_node(q:CallbackQuery,state:FSMContext):
     action=q.data.split(":")[1]
     if action=="ir":
         return await q.message.answer("🇮🇷 تهران",reply_markup=vpn_main_kb())
+    if action=="vless":
+        await state.set_state(VpnStates.v2ray_name)
+        await state.update_data(node="se")
+        return await q.message.answer("🇸🇪 نام حساب VLESS Reality را بفرستید")
     if action in ("wg","l2tp"):
         await state.set_state(SwedenFlow.name)
         await state.update_data(protocol=action)
         return await q.message.answer(f"🇸🇪 {action} | نام انگلیسی حساب را بفرستید")
     if action=="list":
         try:
-            for protocol in ("wg","l2tp"):
+            for protocol in ("wg","l2tp","vless"):
                 users=(await sweden_call(protocol+"-list"))["users"]
-                await q.message.answer(protocol+" 🇸🇪\n"+(", ".join(users) or "خالی"))
+                await q.message.answer(protocol+" 🇸🇪\n"+(html.escape(", ".join(u for u in users if u!="tehran-backup")) or "خالی"))
         except Exception:
             await q.message.answer("خطا در خواندن فهرست سوئد")
         return
     kb=InlineKeyboardMarkup(inline_keyboard=[
         [InlineKeyboardButton(text=label,callback_data=callback)]
-        for label,callback in [("➕ WireGuard","node:wg"),("➕ L2TP/IPsec","node:l2tp"),
+        for label,callback in [("➕ VLESS Reality","node:vless"),("➕ WireGuard","node:wg"),("➕ L2TP/IPsec","node:l2tp"),
                                ("👥 کاربران","node:list"),("انتخاب سرور","vpn:home")]])
     await q.message.answer("🇸🇪 سوئد | خروجی مستقیم",reply_markup=kb)
 
@@ -328,6 +364,7 @@ async def vpn_service(q:CallbackQuery):
 @dp.callback_query(F.data.startswith("vpn:add:"))
 async def vpn_add_start(q:CallbackQuery,state:FSMContext):
     if not is_admin(q.from_user.id): await q.answer("دسترسی ندارید",show_alert=True); return
+    await state.clear()
     service=q.data.rsplit(":",1)[1]
     if service=="v2ray":
         await state.set_state(VpnStates.v2ray_name); await q.message.answer("نام اکانت V2Ray را بفرستید؛ مثلاً نام مشتری:")
@@ -343,7 +380,11 @@ async def v2ray_name(m:Message,state:FSMContext):
     name=(m.text or "").strip()
     if not re.fullmatch(r"[A-Za-z0-9._-]{1,32}",name): await m.answer("نام نامعتبر است؛ فقط حروف انگلیسی، عدد، نقطه، خط تیره یا زیرخط بفرستید."); return
     try:
-        if find_client(await panel.clients(),name): await m.answer("این نام قبلاً وجود دارد؛ یک نام دیگر بفرستید."); return
+        if (await state.get_data()).get("node")=="se":
+            exists=name in (await sweden_call("vless-list"))["users"]
+        else:
+            exists=find_client(await panel.clients(),name)
+        if exists: await m.answer("این نام قبلاً وجود دارد؛ یک نام دیگر بفرستید."); return
     except Exception: await m.answer(T[lang(m.from_user.id)]["panel_error"]); await state.clear(); return
     await state.update_data(name=name); await state.set_state(None)
     kb=InlineKeyboardMarkup(inline_keyboard=[
@@ -386,6 +427,16 @@ async def v2ray_create_wizard(q:CallbackQuery,state:FSMContext):
     if not name: await q.message.answer("فرایند منقضی شده؛ دوباره ساخت اکانت را بزنید."); await q.answer(); return
     await q.message.answer("⏳ در حال ساخت اکانت…")
     try:
+        if data.get("node")=="se":
+            if q.message.chat.type!="private":
+                return
+            result=await sweden_call("vless-add",name,gb,days,limit)
+            link=f"vless://{result['id']}@{SE_HOST}:{result['port']}?{result['query']}#SE-{name}"
+            await audit(q.from_user.id,"se_vless_add",name)
+            summary=f"🇸🇪 VLESS Reality • <code>{html.escape(name)}</code>\nحجم (GB) {gb or 'نامحدود'} | روز {days or 'نامحدود'} | IP {limit or 'نامحدود'}"
+            await q.message.answer(summary+"\n<code>"+html.escape(link)+"</code>",reply_markup=credential_buttons(VLESS=link))
+            await q.message.answer_photo(BufferedInputFile(qr_png(link),filename=name+".png"),caption="🇸🇪 "+name)
+            return
         rows=await panel.get("/panel/api/inbounds/options")
         inbound=next((x for x in rows if x.get("protocol")=="vless" and x.get("remark")!="rdnet-bot-local-socks"),None)
         if not inbound: raise RuntimeError("VLESS inbound not found")

@@ -451,7 +451,7 @@ if [[ -n "${TELEGRAM_BOT_TOKEN:-}" ]]; then
   install -d -o rdnet-bot -g rdnet-bot -m 700 /var/lib/rdnet-bot /var/lib/rdnet-bot/backups
   install -d -o root -g rdnet-bot -m 750 /var/lib/rdnet-vpn-stats
   install -d -m 755 /opt/rdnet-bot /etc/rdnet-bot
-  install -m 644 "$REPO_DIR/bot/rdnet_bot.py" "$REPO_DIR/bot/backup.py" "$REPO_DIR/bot/README.md" /opt/rdnet-bot/
+  install -m 644 "$REPO_DIR/bot/rdnet_bot.py" "$REPO_DIR/bot/rdnet_speed.py" "$REPO_DIR/bot/backup.py" "$REPO_DIR/bot/README.md" /opt/rdnet-bot/
   install -m 644 "$REPO_DIR/bot/rdnet_proxy_ui.py" "$REPO_DIR/bot/rdnet_proxy_store.py" /opt/rdnet-bot/
   install -m 644 "$REPO_DIR/bot/requirements.txt" /opt/rdnet-bot/requirements.txt
   [[ -x /opt/rdnet-bot/venv/bin/python ]] || python3 -m venv /opt/rdnet-bot/venv

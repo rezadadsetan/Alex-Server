@@ -5,7 +5,8 @@ key='xrayTemplateConfig'
 db.execute('BEGIN IMMEDIATE')
 orig=db.execute('select value from settings where key=?',(key,)).fetchone()[0]
 t=json.loads(orig)
-backup=sys.argv[1]=='backup'
+assert sys.argv[1] in ('primary','backup')
+backup=sys.argv[1]=='primary'
 tag='se-reality'
 if any(o['tag']==tag for o in t['outbounds'])==backup:
     sys.exit(0)

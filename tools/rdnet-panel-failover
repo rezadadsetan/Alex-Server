@@ -1,19 +1,46 @@
 #!/bin/bash
 set -eu
 exec 9>/run/rdnet-panel.lock
-flock -n 9 || exit 0
-probe() {
- curl -fsS --max-time 8 "$@" https://1.1.1.1/cdn-cgi/trace | grep -Fxq "ip=${RDNET_EXIT_IP:?}"
-}
+flock -w 30 9 || exit 1
+pref=/var/lib/rdnet-bot/route-choice
+current=wg
 if jq -e 'any(.outbounds[]; .tag=="se-reality")' /usr/local/x-ui/bin/config.json >/dev/null; then
- probe --interface wg-out || exit 0
- sleep 6
- probe --interface wg-out || exit 0
- /usr/local/sbin/rdnet-panel-route primary
-else
- probe -x socks5h://127.0.0.1:10808 && exit 0
- sleep 4
- probe -x socks5h://127.0.0.1:10808 && exit 0
- probe -x socks5h://127.0.0.1:10818 || exit 1
- /usr/local/sbin/rdnet-panel-route backup
+ current=reality
 fi
+desired=reality
+if [ -f "$pref" ] && [ ! -L "$pref" ] && [ "$(head -c 10 "$pref")" = wg ]; then desired=wg; fi
+probe() {
+ local opts
+ case "$1" in
+ wg) opts=(--interface wg-out);;
+ reality) opts=(-x socks5h://127.0.0.1:10818);;
+ panel) opts=(-x socks5h://127.0.0.1:10808);;
+ *) return 1;;
+ esac
+ curl -4fsS --max-time 8 "${opts[@]}" https://1.1.1.1/cdn-cgi/trace | grep -Fxq "ip=${RDNET_EXIT_IP:?}"
+}
+apply_route() {
+ if [ "$1" = reality ]; then
+  /usr/local/sbin/rdnet-panel-route primary
+ else
+  /usr/local/sbin/rdnet-panel-route backup
+ fi
+}
+if [ "$current" = "$desired" ]; then
+ probe panel && exit 0
+ sleep 4
+ probe panel && exit 0
+ if [ "$current" = reality ]; then desired=wg; else desired=reality; fi
+ probe "$desired" || exit 1
+else
+ probe "$desired" || exit 0
+ sleep 6
+ probe "$desired" || exit 0
+fi
+if [ "$current" != "$desired" ]; then
+ if ! apply_route "$desired" || ! (sleep 3; probe panel); then
+  apply_route "$current"
+  exit 1
+ fi
+fi
+systemctl start rdnet-link.service
