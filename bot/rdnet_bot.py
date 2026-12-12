@@ -32,7 +32,18 @@ SUB_URL_BASE = os.getenv("SUB_URL_BASE", "")
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
 log = logging.getLogger("rdnet-bot")
-bot = Bot(BOT_TOKEN, session=AiohttpSession(proxy=TELEGRAM_PROXY) if TELEGRAM_PROXY else None)
+from aiogram.client.default import DefaultBotProperties
+bot = Bot(BOT_TOKEN, default=DefaultBotProperties(parse_mode="HTML"), session=AiohttpSession(proxy=TELEGRAM_PROXY) if TELEGRAM_PROXY else None)
+from aiogram.types import CopyTextButton
+
+def credential_buttons(**fields):
+    rows = []
+    for key, value in fields.items():
+        if 1 <= len(value) <= 256:
+            rows.append([InlineKeyboardButton(text="📋 " + key, copy_text=CopyTextButton(text=value))])
+    return InlineKeyboardMarkup(inline_keyboard=rows)
+
+
 dp = Dispatcher()
 
 T = {
@@ -113,9 +124,129 @@ async def audit(tg_id,action,detail=""):
     with db() as c:
         c.execute("INSERT INTO audit(tg_id,action,detail,created_at) VALUES(?,?,?,?)",(tg_id,action,detail,int(time.time()))); c.commit()
 
+import json
+import re
+
+SE_HOST = os.getenv("RDNET_SE_HOST", "")
+
+class SwedenFlow(StatesGroup):
+    name = State()
+
+async def sweden_call(*args):
+    proc = await asyncio.create_subprocess_exec(
+        *"ssh -T -o BatchMode=yes -o ConnectTimeout=6 -o StrictHostKeyChecking=yes -o UserKnownHostsFile=/var/lib/rdnet-se/hosts -i /var/lib/rdnet-se/key".split(), f"root@{SE_HOST}",
+        stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.DEVNULL)
+    try:
+        out, _ = await asyncio.wait_for(proc.communicate(json.dumps(args).encode()), 20)
+    except asyncio.TimeoutError:
+        proc.kill()
+        await proc.wait()
+        raise
+    if proc.returncode:
+        raise RuntimeError("Sweden helper failed")
+    return json.loads(out)
+
+def link_report():
+    try:
+        info = json.loads(Path("/run/rdnet-link.json").read_text())
+        age = int(time.time()) - info["timestamp"]
+        if age > 130:
+            raise ValueError("stale")
+        keys = [("wg","WireGuard / TCP"), ("reality","VLESS Reality"), ("panel","پروکسی پنل")]
+        lines = [f"🇮🇷 ← 🇸🇪  مسیر پنل: {info['route']}"]
+        for key,label in keys:
+            value = info[key]
+            lines.append(f"{label}  " + (f"🟢 {value} ms" if value is not None else "🔴 قطع"))
+        lines.append(f"زمان درخواست HTTPS • {age} ثانیه قبل")
+        return (info["route"], *(info[k] is not None for k,_ in keys)), "\n".join(lines)
+    except (OSError,ValueError,KeyError,TypeError):
+        return ("unknown",False,False,False), "⚠️ گزارش پایش مسیر به‌روز نیست"
+
+@dp.message(Command("route"))
+async def route_status(m:Message):
+    if is_admin(m.from_user.id) and m.chat.type=="private":
+        await m.answer(link_report()[1])
+
+@dp.callback_query(F.data=="link:status")
+async def route_button(q:CallbackQuery):
+    if is_admin(q.from_user.id) and q.message.chat.type=="private":
+        await q.message.answer(link_report()[1])
+    await q.answer()
+
+async def link_alerts():
+    previous = None
+    candidate = None
+    while True:
+        try:
+            status,text = link_report()
+            if status == candidate and status != previous:
+                if previous is not None or status != ("WireGuard",True,True,True):
+                    with db() as c:
+                        owner = c.execute("SELECT tg_id FROM users WHERE role='owner'").fetchone()
+                    if owner:
+                        heading = "✅ مسیر اصلی برقرار است" if status == ("WireGuard",True,True,True) else "⚠️ تغییر وضعیت مسیر"
+                        await bot.send_message(owner[0],heading+"\n"+text)
+                previous = status
+            candidate = status
+        except Exception:
+            log.exception("Link notification failed")
+        await asyncio.sleep(45)
+
 async def show_vpn_home(target):
-    text="🛡 <b>مدیریت VPN سرور</b>\n\nاکانت‌های V2Ray، L2TP و WireGuard را ساده و دکمه‌ای مدیریت کنید."
-    await target.answer(text,reply_markup=vpn_main_kb())
+    if not SE_HOST:
+        return await target.answer("مدیریت VPN",reply_markup=vpn_main_kb())
+    kb = InlineKeyboardMarkup(inline_keyboard=[[
+        InlineKeyboardButton(text="🇮🇷 تهران",callback_data="node:ir"),
+        InlineKeyboardButton(text="🇸🇪 سوئد",callback_data="node:se")], [InlineKeyboardButton(text="📡 وضعیت ارتباط",callback_data="link:status")]])
+    await target.answer("سرور را انتخاب کنید",reply_markup=kb)
+
+@dp.callback_query(F.data.startswith("node:"))
+async def select_node(q:CallbackQuery,state:FSMContext):
+    if not is_admin(q.from_user.id) or q.message.chat.type!="private":
+        return await q.answer("فقط مدیر در چت خصوصی",show_alert=True)
+    await state.clear()
+    await q.answer()
+    action=q.data.split(":")[1]
+    if action=="ir":
+        return await q.message.answer("🇮🇷 تهران",reply_markup=vpn_main_kb())
+    if action in ("wg","l2tp"):
+        await state.set_state(SwedenFlow.name)
+        await state.update_data(protocol=action)
+        return await q.message.answer(f"🇸🇪 {action} | نام انگلیسی حساب را بفرستید")
+    if action=="list":
+        try:
+            for protocol in ("wg","l2tp"):
+                users=(await sweden_call(protocol+"-list"))["users"]
+                await q.message.answer(protocol+" 🇸🇪\n"+(", ".join(users) or "خالی"))
+        except Exception:
+            await q.message.answer("خطا در خواندن فهرست سوئد")
+        return
+    kb=InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text=label,callback_data=callback)]
+        for label,callback in [("➕ WireGuard","node:wg"),("➕ L2TP/IPsec","node:l2tp"),
+                               ("👥 کاربران","node:list"),("انتخاب سرور","vpn:home")]])
+    await q.message.answer("🇸🇪 سوئد | خروجی مستقیم",reply_markup=kb)
+
+@dp.message(SwedenFlow.name)
+async def create_sweden(m:Message,state:FSMContext):
+    if not is_admin(m.from_user.id) or m.chat.type!="private":
+        return
+    name=m.text or ""
+    if not re.fullmatch("[a-zA-Z0-9_-]{1,32}",name):
+        return await m.answer("نام باید ۱ تا ۳۲ حرف انگلیسی، عدد، خط تیره یا زیرخط باشد.")
+    protocol=(await state.get_data())["protocol"]
+    await state.clear()
+    try:
+        data=await sweden_call(protocol+"-add",name)
+        await audit(m.from_user.id,"sweden_"+protocol,name)
+        if protocol=="wg":
+            await m.answer_document(BufferedInputFile(data["config"].encode(),filename=name+".conf"),caption=f"🇸🇪 WireGuard <code>{name}</code>")
+        else:
+            await m.answer(f"🇸🇪 L2TP/IPsec\n<code>{html.escape(SE_HOST)}</code>\nUser: <code>{html.escape(name)}</code>\nPassword: <code>{data['password']}</code>\nPSK: <code>{html.escape(data['psk'])}</code>", reply_markup=credential_buttons(User=name,Password=data['password'],PSK=data['psk']))
+    except Exception:
+        await m.answer("ساخت یا تحویل تأیید نشد. قبل از تلاش دوباره فهرست سوئد را بررسی کنید.")
+
 
 class Panel:
     def __init__(self): self.client=httpx.AsyncClient(base_url=PANEL_URL,headers={"Authorization":f"Bearer {PANEL_TOKEN}"},timeout=15,verify=True)
@@ -178,7 +309,8 @@ async def language(q):
 async def link_help(q): await q.message.answer(T[lang(q.from_user.id)]["help_link"]); await q.answer()
 
 @dp.message(Command("vpnadmin"))
-async def vpn_admin_command(m:Message):
+async def vpn_admin_command(m:Message,state:FSMContext):
+    await state.clear()
     if not is_admin(m.from_user.id): await m.answer(T[lang(m.from_user.id)]["denied"]); return
     await show_vpn_home(m)
 
@@ -283,14 +415,15 @@ async def l2tp_name(m:Message,state:FSMContext):
 
 @dp.message(VpnStates.l2tp_password)
 async def l2tp_password(m:Message,state:FSMContext):
+    if m.chat.type!="private": return await state.clear()
     if not is_admin(m.from_user.id): await state.clear(); return
     password=(m.text or "").strip(); data=await state.get_data(); name=data.get("name","")
     if not password or len(password)>128 or any(x in password for x in (' ', '"', "'", '\\')): await m.answer("رمز نامعتبر است؛ رمز دیگری بفرستید."); return
     try:
-        await vpn_helper("l2tp-add",name,password); await audit(m.from_user.id,"l2tp_add",name)
+        result=await vpn_helper("l2tp-add",name,password); await audit(m.from_user.id,"l2tp_add",name)
         try: await m.delete()
         except Exception: pass
-        await m.answer(f"✅ کاربر L2TP ساخته شد.\n\nنام: <code>{html.escape(name)}</code>\nرمز: <code>{html.escape(password)}</code>",reply_markup=vpn_service_kb("l2tp"))
+        await m.answer(f"✅ کاربر L2TP ساخته شد.\n\nنام: <code>{html.escape(name)}</code>\nرمز: <code>{html.escape(password)}</code>\nPSK: <code>{html.escape(result['psk'])}</code>",reply_markup=InlineKeyboardMarkup(inline_keyboard=credential_buttons(User=name,Password=password,PSK=result['psk']).inline_keyboard + vpn_service_kb("l2tp").inline_keyboard))
     except Exception as e: await m.answer(f"❌ ساخت کاربر انجام نشد:\n<code>{html.escape(str(e))}</code>")
     finally: await state.clear()
 
@@ -301,7 +434,7 @@ async def wg_name(m:Message,state:FSMContext):
     if not __import__("re").fullmatch(r"[A-Za-z0-9._-]{1,32}",name): await m.answer("نام نامعتبر است؛ دوباره بفرستید."); return
     try:
         data=await vpn_helper("wg-add",name); await audit(m.from_user.id,"wg_add",name)
-        await m.answer_photo(BufferedInputFile(__import__("base64").b64decode(data["qr"]),filename=f"{name}.png"),caption=f"✅ WireGuard <b>{html.escape(name)}</b> ساخته شد. QR را با برنامه WireGuard اسکن کنید.")
+        await m.answer_photo(BufferedInputFile(__import__("base64").b64decode(data["qr"]),filename=f"{name}.png"),caption=f"✅ WireGuard <code>{html.escape(name)}</code> ساخته شد. QR را با برنامه WireGuard اسکن کنید.")
         await m.answer_document(BufferedInputFile(data["config"].encode(),filename=f"{name}.conf"),caption="فایل کانفیگ آمادهٔ Import",reply_markup=vpn_service_kb("wg"))
     except Exception as e: await m.answer(f"❌ ساخت کاربر انجام نشد:\n<code>{html.escape(str(e))}</code>")
     finally: await state.clear()
@@ -512,5 +645,7 @@ async def monitor():
 
 async def main():
     asyncio.create_task(monitor())
+    if SE_HOST:
+        asyncio.create_task(link_alerts())
     await dp.start_polling(bot,allowed_updates=dp.resolve_used_update_types())
 if __name__=="__main__": asyncio.run(main())

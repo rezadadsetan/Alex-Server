@@ -1,0 +1,23 @@
+#!/usr/bin/python3
+import sqlite3,json,subprocess,sys,pathlib
+db=sqlite3.connect('/etc/x-ui/x-ui.db',timeout=10)
+key='xrayTemplateConfig'
+db.execute('BEGIN IMMEDIATE')
+orig=db.execute('select value from settings where key=?',(key,)).fetchone()[0]
+t=json.loads(orig)
+backup=sys.argv[1]=='backup'
+tag='se-reality'
+if any(o['tag']==tag for o in t['outbounds'])==backup:
+    sys.exit(0)
+if backup:
+    out=json.loads(pathlib.Path('/etc/alex-server/sweden-backup.json').read_text())['outbounds'][0]
+    out['tag']=tag
+    t['outbounds'].append(out)
+else:
+    t['outbounds']=[o for o in t['outbounds'] if o['tag']!=tag]
+for r in t['routing']['rules']:
+    if r.get('outboundTag') in ('egress',tag):
+        r['outboundTag']=tag if backup else 'egress'
+db.execute('update settings set value=? where key=?',(json.dumps(t),key))
+db.commit()
+subprocess.run(['systemctl','restart','x-ui'],check=True)

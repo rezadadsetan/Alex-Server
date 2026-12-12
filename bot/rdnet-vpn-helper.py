@@ -120,8 +120,11 @@ def main():
     op, args = sys.argv[1], sys.argv[2:]
     if op == "l2tp-add" and len(args) == 2:
         valid(args[0], "username")
+        import shlex
+        keys = [shlex.split(line, comments=True) for line in Path("/etc/ipsec.secrets").read_text().splitlines()]
+        psk, = [row[-1] for row in keys if len(row) >= 2 and row[-2] == "PSK"]
         run(["/usr/local/sbin/l2tp-user", "add", args[0], args[1]])
-        emit({"name": args[0]})
+        emit({"name": args[0], "psk": psk})
     elif op == "l2tp-del" and len(args) == 1:
         valid(args[0]); run(["/usr/local/sbin/l2tp-user", "del", args[0]])
         emit({"name": args[0]})
@@ -182,7 +185,4 @@ def main():
 
 if __name__ == "__main__":
     main()
-
-
-
 

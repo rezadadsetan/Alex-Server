@@ -1,0 +1,6 @@
+[Unit]
+After=network-online.target x-ui.service
+[Service]
+Type=oneshot
+EnvironmentFile=/etc/rdnet-link.env
+ExecStart=/usr/local/sbin/rdnet-link-status

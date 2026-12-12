@@ -7,6 +7,7 @@ from collections import defaultdict
 from urllib.parse import quote
 
 from aiogram import F
+from aiogram.types import CopyTextButton
 from aiogram.filters import Command
 from aiogram.fsm.state import State, StatesGroup
 from aiogram.types import InlineKeyboardButton as Button, InlineKeyboardMarkup as Keyboard
@@ -74,13 +75,18 @@ def register_proxy_ui(dp, is_admin, audit):
 
     async def credentials(message, data):
         endpoint = data['endpoint']
+        menu = home_keyboard()
+        menu.inline_keyboard.insert(0, [
+            Button(text=label, copy_text=CopyTextButton(text=data[field]))
+            for label,field in [('کپی نام کاربری','username'),('کپی رمز','password')]
+        ])
         uri = f"https://{quote(data['username'], safe='')}:{quote(data['password'], safe='')}@{endpoint['host']}:{endpoint['port']}"
         await message.answer('✅ <b>مشخصات اختصاصی پروکسی</b>\n'
                              f"سرور: <code>{html.escape(endpoint['host'])}</code>\nپورت: <code>{endpoint['port']}</code>\n"
                              f"نوع: HTTPS proxy (TLS)\nنام کاربری: <code>{data['username']}</code>\n"
                              f"رمز: <code>{data['password']}</code>\n\n<code>{html.escape(uri)}</code>\n\n"
                              'رمز فقط همین‌بار نمایش داده می‌شود. اگر تحویل ناموفق بود از فهرست حساب‌ها رمز جدید بسازید.',
-                             parse_mode='HTML', protect_content=True, reply_markup=home_keyboard())
+                             parse_mode='HTML', protect_content=True, reply_markup=menu)
 
     @dp.message(Command('proxyadmin'))
     async def command(message, state):

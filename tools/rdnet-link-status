@@ -1,0 +1,43 @@
+#!/usr/bin/python3
+"""Publish non-secret health data for the unprivileged RDNET bot."""
+import concurrent.futures
+import json
+import os
+import subprocess
+import time
+from pathlib import Path
+
+
+def probe(options):
+    command = ["curl", "-4fsS", "--max-time", "8", *options,
+               "https://1.1.1.1/cdn-cgi/trace"]
+    start = time.monotonic()
+    result = subprocess.run(command, capture_output=True, text=True)
+    expected = os.environ.get("RDNET_EXIT_IP")
+    addresses = [line[3:] for line in result.stdout.splitlines() if line.startswith("ip=")]
+    if result.returncode or not addresses or (expected and expected not in addresses):
+        return None
+    return round(1000 * (time.monotonic() - start))
+
+
+def main():
+    config = json.loads(Path("/usr/local/x-ui/bin/config.json").read_text())
+    routes = config["routing"]["rules"]
+    tag = next((r.get("outboundTag") for r in reversed(routes)
+                if r.get("network") in ("tcp,udp", "udp,tcp")), None)
+    paths = {"wg": ["--interface", "wg-out"],
+             "reality": ["-x", "socks5h://127.0.0.1:10818"],
+             "panel": ["-x", "socks5h://127.0.0.1:10808"]}
+    with concurrent.futures.ThreadPoolExecutor(3) as pool:
+        status = dict(zip(paths, pool.map(probe, paths.values())))
+    status.update(route={"egress": "WireGuard", "se-reality": "Reality"}.get(tag, "Unknown"),
+                  timestamp=int(time.time()))
+    target = Path("/run/rdnet-link.json")
+    temp = target.with_suffix(".tmp")
+    temp.write_text(json.dumps(status))
+    temp.chmod(0o644)
+    temp.replace(target)
+
+
+if __name__ == "__main__":
+    main()

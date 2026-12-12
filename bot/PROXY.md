@@ -59,9 +59,9 @@ SQL یا مسیر فایل دلخواه ندارد. رمزها وارد audit ن
 اجازهٔ بازکردن پورت عمومی را تأیید کنید. نمونه برای سرور بررسی‌شده:
 
 ```bash
-sudo bash bot/install-proxy.sh --apply x.dimamotor.com 8443 \
-  /root/.acme.sh/x.dimamotor.com_ecc/fullchain.cer \
-  /root/.acme.sh/x.dimamotor.com_ecc/x.dimamotor.com.key 87.248.156.48
+sudo bash bot/install-proxy.sh --apply proxy.example.org 8443 \
+  /root/.acme.sh/proxy.example.org_ecc/fullchain.cer \
+  /root/.acme.sh/proxy.example.org_ecc/proxy.example.org.key 192.0.2.20
 ```
 
 اسکریپت نسخهٔ فعلی بات را با SHA256 بررسی می‌کند، بک‌آپ می‌گیرد، سرویس
