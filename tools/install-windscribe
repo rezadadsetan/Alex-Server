@@ -1,0 +1,71 @@
+#!/bin/bash
+# Sourced by install-second.sh while still in the checkout.
+prepare_exit() {
+  install -d -m700 /etc/rdnet-egress
+  install -m700 tools/rdnet-exit /usr/local/sbin/rdnet-exit
+  /usr/local/sbin/rdnet-exit check
+  local peer_ip peer_port server_ip ssh_port
+  read -r peer_ip peer_port server_ip ssh_port <<< "${SSH_CONNECTION:-}"
+  {
+    echo 22
+    /usr/sbin/sshd -T | awk '$1=="port"{print $2}'
+    ss -Hltnp | awk '/sshd/ {sub(/.*:/,"",$4);print $4}'
+    if [[ -n $ssh_port ]]; then echo "$ssh_port"; fi
+  } | sort -nu > /etc/rdnet-egress/ssh-ports
+  while read -r port; do [[ $port =~ ^[0-9]+$ ]]; done </etc/rdnet-egress/ssh-ports
+  install -m600 "$tmp/wg-exit.conf" /etc/wireguard/wg-exit.conf
+  echo "$exit_dns" >/etc/rdnet-egress/dns
+  cat >/etc/systemd/system/rdnet-exit.service <<'UNIT'
+[Unit]
+Requires=wg-quick@wg-exit.service
+After=network-online.target wg-quick@wg-exit.service nftables.service
+Before=x-ui.service
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/sbin/rdnet-exit up
+ExecStop=/usr/local/sbin/rdnet-exit down
+[Install]
+WantedBy=multi-user.target
+UNIT
+  systemctl daemon-reload
+  systemctl start wg-quick@wg-exit
+  sysctl -qw net.ipv4.conf.wg-exit.rp_filter=2
+  # The device has no default route yet. Test only a bound socket.
+  exit_ip=$(curl -q -4fsS --noproxy '*' --interface wg-exit -m 15 https://1.1.1.1/cdn-cgi/trace | sed -n 's/^ip=//p')
+  python3 -c 'import ipaddress,sys; assert ipaddress.IPv4Address(sys.argv[1]).is_global and sys.argv[1]!=sys.argv[2]' "$exit_ip" "$SHARE_ADDR"
+  egress=wg-exit
+}
+activate_exit() {
+  local peer_ip peer_port server_ip ssh_port reply
+  read -r peer_ip peer_port server_ip ssh_port <<< "${SSH_CONNECTION:-}"
+  touch /run/rdnet-exit.pending
+  systemd-run --unit=rdnet-exit-recover --on-active=180s --timer-property=AccuracySec=1s /usr/local/sbin/rdnet-exit rollback
+  systemctl start rdnet-exit
+  if [[ -n "$peer_ip" ]]; then
+    ip route get "$peer_ip" from "$server_ip" ipproto tcp sport "$ssh_port" dport "$peer_port" | grep -qw "dev $wan"
+  fi
+  ip -4 route get 1.1.1.1 | grep -qw 'dev wg-exit'
+  curl -q -4fsS --noproxy '*' -m 12 https://1.1.1.1/cdn-cgi/trace | grep -Fxq "ip=$exit_ip"
+  curl -q -4fsS --noproxy '*' -m 12 -o /dev/null https://www.google.com/generate_204
+  echo "Open a NEW SSH session and verify login now. Without confirmation routing rolls back."
+  read -rt 110 -p "Type KEEP after successful SSH login: " reply || reply=
+  if [[ $reply != KEEP ]]; then
+    /usr/local/sbin/rdnet-exit rollback
+    echo "Routing reverted. VPN forwarding remains blocked until wg-exit is restored."
+    exit 1
+  fi
+  (
+    flock -w 10 8
+    [[ -f /run/rdnet-exit.pending ]]
+    systemctl is-active --quiet rdnet-exit
+    install -d -m755 /etc/systemd/system/x-ui.service.d
+    printf '[Unit]\nRequires=rdnet-exit.service\nAfter=rdnet-exit.service\n' > /etc/systemd/system/x-ui.service.d/rdnet-exit.conf
+    chmod 644 /etc/systemd/system/x-ui.service.d/rdnet-exit.conf
+    systemctl daemon-reload
+    systemctl enable rdnet-exit
+    rm -f /run/rdnet-exit.pending
+  ) 8>/run/rdnet-exit.lock
+  systemctl stop rdnet-exit-recover.timer
+  echo "Expected public IPv4 for Iran: $exit_ip"
+}

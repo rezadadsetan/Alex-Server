@@ -1,0 +1,62 @@
+#!/bin/bash
+set -Eeuo pipefail
+umask 077
+state=/run/rdnet-exit
+cd /etc/rdnet-egress
+exec 8>/run/rdnet-exit.lock
+flock -w 20 8
+down() {
+  [[ -f $state ]] || return 0
+  resolvectl revert wg-exit 2>/dev/null || true
+  while read -r -a args; do
+    ip "${args[@]}" 2>/dev/null || true
+  done < <(tac "$state")
+  rm -f "$state"
+}
+if [[ $1 == down ]]; then down; exit; fi
+if [[ $1 == rollback ]]; then
+  [[ -f /run/rdnet-exit.pending ]] || exit 0
+  rm -f /run/rdnet-exit.pending
+  down
+  flock -u 8
+  systemctl stop x-ui.service
+  systemctl disable --now rdnet-exit.service
+  systemctl stop wg-quick@wg-exit.service
+  exit
+fi
+check() {
+  for f in -4 -6; do
+    [[ -z $(ip "$f" rule show | awk '$1+0>=90 && $1+0<=98') ]] || return 1
+    [[ -z $(ip "$f" route show table 51888 2>/dev/null) ]] || return 1
+  done
+}
+if [[ $1 == check ]]; then check; exit; fi
+[[ $1 == up && ! -e $state ]]
+check
+sysctl -qw net.ipv4.conf.wg-exit.rp_filter=2
+touch "$state"
+trap 'down' ERR
+add() {
+  ip "$f" "$1" add "${@:2}"
+  echo "$f $1 del ${*:2}" >> "$state"
+}
+for f in -4 -6; do
+  add rule pref 90 fwmark 51888 lookup main
+  for port in $(cat ssh-ports) 443 2053 80 8443 4443 2096 9443; do
+    add rule pref 91 iif lo ipproto tcp sport "$port" lookup main
+  done
+  for port in 500 4500 51820 51830 1701 68 546; do
+    add rule pref 95 iif lo ipproto udp sport "$port" lookup main
+  done
+  add rule pref 95 ipproto esp lookup main
+  add rule pref 96 lookup main suppress_prefixlength 0
+  if [[ $f == -4 ]] || grep -q '::/0' /etc/wireguard/wg-exit.conf; then
+    add route default dev wg-exit table 51888
+    add rule pref 97 lookup 51888
+  fi
+  add rule pref 98 prohibit
+done
+if systemctl is-active --quiet systemd-resolved; then
+  resolvectl dns wg-exit "$(cat dns)"
+  resolvectl domain wg-exit '~.'
+fi

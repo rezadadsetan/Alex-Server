@@ -40,8 +40,6 @@ secret PANEL_PASS "3x-ui admin password"
 secret L2TP_PSK "L2TP/IPsec pre-shared key"
 
 ask SE_HOST "Second server IPv4"
-ask EXIT_IP "Expected public IPv4 after second gateway NAT" "$SE_HOST"
-python3 -c 'import ipaddress,sys; ipaddress.IPv4Address(sys.argv[1])' "$EXIT_IP"
 HETZ=0
 if [[ -n ${RDNET_RELAY_FILE:-} ]]; then
   bash tools/install-relay check "$RDNET_RELAY_FILE" "$SE_HOST"
@@ -61,6 +59,8 @@ echo "Run install-second.sh on the second host and paste this line:"
 echo "$(wg pubkey < "$state/egress.key") $(awk '{print $2}' /var/lib/rdnet-se/key.pub) $(awk '{print $2}' /etc/wireguard/se-backup.pub)"
 read -rp "Public reply from second host: " hostkey EGRESS_PEER_PUBKEY extra
 [[ $hostkey =~ ^[A-Za-z0-9+/]{68}$ && $EGRESS_PEER_PUBKEY =~ ^[A-Za-z0-9+/]{43}=$ && -z $extra ]]
+ask EXIT_IP "Expected public IPv4 after second gateway NAT" "$SE_HOST"
+python3 -c 'import ipaddress,sys; ipaddress.IPv4Address(sys.argv[1])' "$EXIT_IP"
 echo "$SE_HOST ssh-ed25519 $hostkey" >/var/lib/rdnet-se/hosts
 echo "[$SE_HOST]:443 ssh-ed25519 $hostkey" >/etc/wireguard/se.hosts
 read -rsp "Private Reality pairing line (hidden): " pairing

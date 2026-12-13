@@ -18,12 +18,22 @@ done
 [[ $peer =~ ^[A-Za-z0-9+/]{43}=$ && -z $extra ]]
 wan=$(ip -4 route get 1.1.1.1 | awk '{for(i=1;i<NF;i++) if($i=="dev") print $(i+1)}')
 [[ $wan =~ ^[a-zA-Z0-9_.-]+$ ]]
+tmp=$(mktemp -d)
+trap 'rm -f "$tmp/panel.tgz" "$tmp/wg-exit.conf"; rmdir "$tmp"' EXIT
+source tools/install-windscribe
+egress=$wan
+read -rp "Optional Windscribe WireGuard file (absolute path, Enter to skip): " profile
+if [[ -n "$profile" ]]; then
+  for f in /etc/wireguard/wg-exit.conf /etc/rdnet-egress /sys/class/net/wg-exit /etc/systemd/system/rdnet-exit.service /usr/local/sbin/rdnet-exit; do
+    [[ ! -e $f ]] || { echo "Existing configuration: $f"; exit 1; }
+  done
+  exit_dns=$(python3 tools/windscribe-config.py "$profile" "$tmp/wg-exit.conf")
+fi
 apt-get update -qq
 apt-get install -y wireguard-tools nftables qrencode strongswan xl2tpd ppp jq curl openssl
-tmp=$(mktemp -d)
-trap 'rm -f "$tmp/panel.tgz"; rmdir "$tmp"' EXIT
 curl -fLSs --retry 3 https://github.com/MHSanaei/3x-ui/releases/download/v3.12.0/x-ui-linux-amd64.tar.gz -o "$tmp/panel.tgz"
 echo "1ec662ba9339c97e827e8f6ddf6f3487421203dc95151bb587f68399416bafd2  $tmp/panel.tgz" | sha256sum -c
+if [[ -n "$profile" ]]; then prepare_exit; fi
 tar xzf "$tmp/panel.tgz" -C /usr/local
 XUI_DIR=/usr/local/x-ui
 XRAY_BIN=xray-linux-amd64
@@ -50,14 +60,18 @@ table inet rdnet_se {
  iifname != "lo" tcp dport { 20530,2096 } drop
  }
  chain forward { type filter hook forward priority -10; policy drop;
+ iifname { "wg-clients", "wg-tehran", "ppp*" } oifname != "$egress" drop
+ oifname "$egress" tcp flags syn tcp option maxseg size set rt mtu
+ iifname "ppp*" tcp flags syn tcp option maxseg size > 1210 tcp option maxseg size set 1210
+ oifname "ppp*" tcp flags syn tcp option maxseg size > 1210 tcp option maxseg size set 1210
  ct state established,related accept
  ip daddr { 10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,169.254.0.0/16 } drop
- iifname "wg-tehran" ip saddr 10.204.70.2 oifname "$wan" accept
- iifname "wg-clients" ip saddr 10.204.61.0/24 oifname "$wan" accept
- iifname "ppp*" ip saddr 10.204.62.0/24 oifname "$wan" accept
+ iifname "wg-tehran" ip saddr 10.204.70.2 oifname "$egress" accept
+ iifname "wg-clients" ip saddr 10.204.61.0/24 oifname "$egress" accept
+ iifname "ppp*" ip saddr 10.204.62.0/24 oifname "$egress" accept
  }
  chain nat { type nat hook postrouting priority srcnat;
- ip saddr { 10.204.61.0/24,10.204.62.0/24,10.204.70.2 } oifname "$wan" masquerade
+ ip saddr { 10.204.61.0/24,10.204.62.0/24,10.204.70.2 } oifname "$egress" masquerade
  }
 }
 EOF
@@ -127,8 +141,8 @@ name l2tpd
 ms-dns $CLIENT_DNS
 lcp-echo-interval 30
 lcp-echo-failure 4
-mtu 1400
-mru 1400
+mtu 1250
+mru 1250
 EOF
 [[ -f /etc/ppp/chap-secrets ]] || install -m 600 /dev/null /etc/ppp/chap-secrets
 chmod 600 /etc/ppp/chap-secrets
@@ -214,6 +228,7 @@ die(){ echo "$*" >&2; exit 1; }
       sniffing:{enabled:true, destOverride:["http","tls","quic"], metadataOnly:false, routeOnly:false}}')
 api add -H 'Content-Type: application/json' -d "$body" | jq -e .success
 echo '["vless-list"]' | /usr/local/sbin/rdnet-se | jq -e '.users|index("tehran-backup")!=null'
+if [[ -n "$profile" ]]; then activate_exit; fi
 echo "Return this public pairing line to Iran:"
 echo "$(awk '{print $2}' /etc/ssh/ssh_host_ed25519_key.pub) $(wg show wg-tehran public-key)"
 echo "Local panel /rdnet/ port 20530, user rdnet, password /root/rdnet-panel-password"
