@@ -27,10 +27,12 @@ def main():
                 if r.get("network") in ("tcp,udp", "udp,tcp")), None)
     paths = {"wg": ["--interface", "wg-out"],
              "reality": ["-x", "socks5h://127.0.0.1:10818"],
-             "panel": ["-x", "socks5h://127.0.0.1:10808"]}
-    with concurrent.futures.ThreadPoolExecutor(3) as pool:
+             "hetz": ["-x", "socks5h://127.0.0.1:10828"], "panel": ["-x", "socks5h://127.0.0.1:10808"]}
+    if os.getenv("RDNET_HETZ") != "1":
+        paths.pop("hetz")
+    with concurrent.futures.ThreadPoolExecutor(4) as pool:
         status = dict(zip(paths, pool.map(probe, paths.values())))
-    status.update(route={"egress": "WireGuard", "se-reality": "Reality"}.get(tag, "Unknown"),
+    status.update(route={"egress": "WireGuard", "se-reality": "Reality", "se-hetz":"WG-HetzNer"}.get(tag, "Unknown"),
                   timestamp=int(time.time()))
     target = Path("/run/rdnet-link.json")
     temp = target.with_suffix(".tmp")

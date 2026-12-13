@@ -55,3 +55,7 @@ sudo alex-status
 `sudo ./backup.sh` دیتابیس پنل، UUIDها، کلیدهای Reality، مصرف کاربران، WireGuard، L2TP و تنظیمات لازم را ذخیره می‌کند. بکاپ را خارج از VPS نگه دار. فقط داشتن سورس پروژه برای بازیابی کاربران کافی نیست.
 
 </div>
+
+## چرا L2TP وصل است ولی یوتیوب یا واتس‌اپ باز نمی‌شود؟
+
+روی ویندوز خروجی `[Net.Dns]::GetHostAddresses('www.youtube.com')` را با `Resolve-DnsName www.youtube.com -Server 1.1.1.1 -Type A` مقایسه کنید. تفاوت IP عمومی به‌تنهایی طبیعی است. اگر فقط پاسخ سیستم آدرس خصوصی است، با `Get-DnsClientServerAddress` و `Get-DnsClientNrptPolicy -Effective` تداخل VPN دوم مثل Cisco AnyConnect را بررسی کنید. در صورت مجاز بودن اتصال دوم را موقتاً قطع و کش را با `ipconfig /flushdns` در پنجره مدیر پاک کنید. برای استفاده هم‌زمان از مدیر شبکه تنظیم DNS تفکیکی بخواهید. نصب سرور سیاست DNS ویندوز را تغییر نمی‌دهد.

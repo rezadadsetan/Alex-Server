@@ -147,38 +147,42 @@ async def sweden_call(*args):
         raise RuntimeError("Sweden helper failed")
     return json.loads(out)
 
+LINK_KEYS=(("wg","WireGuard / TCP"),("reality","Reality"),("hetz","WG-HetzNer"),("panel","پروکسی پنل"))
+HAS_HETZ = os.getenv("RDNET_HETZ") == "1"
+if not HAS_HETZ:
+    LINK_KEYS=tuple(pair for pair in LINK_KEYS if pair[0]!="hetz")
+
 def link_report():
     try:
-        info = json.loads(Path("/run/rdnet-link.json").read_text())
-        age = int(time.time()) - info["timestamp"]
-        if age > 130:
-            raise ValueError("stale")
-        keys = [("wg","WireGuard / TCP"), ("reality","VLESS Reality"), ("panel","پروکسی پنل")]
-        lines = [f"🇮🇷 ← 🇸🇪  مسیر پنل: {info['route']}"]
-        for key,label in keys:
-            value = info[key]
-            lines.append(f"{label}  " + (f"🟢 {value} ms" if value is not None else "🔴 قطع"))
-        lines.append(f"زمان درخواست HTTPS • {age} ثانیه قبل")
-        return (info["route"], *(info[k] is not None for k,_ in keys)), "\n".join(lines)
-    except (OSError,ValueError,KeyError,TypeError):
-        return ("unknown",False,False,False), "⚠️ گزارش پایش مسیر به‌روز نیست"
+        info=json.loads(Path("/run/rdnet-link.json").read_text())
+        age=int(time.time())-info["timestamp"]
+        if age>130 or info["route"]=="Unknown": raise ValueError()
+        lines=[f"مسیر فعال پنل • {info['route']}"]
+        levels=[]
+        for k,label in LINK_KEYS:
+            ms=info[k]
+            level="down" if ms is None else "slow" if ms>=2000 else "ok"
+            levels.append(level)
+            lines.append(label+"  "+("🔴 بی‌پاسخ" if ms is None else ("🟠 " if level=="slow" else "🟢 ")+str(ms)+" ms"))
+        lines.append(f"تست HTTPS • {age} ثانیه قبل")
+        return (info["route"],tuple(levels),info["timestamp"]),"\n".join(lines)
+    except (OSError,ValueError,TypeError,KeyError):
+        return ("unknown",(),0),"⚠️ گزارش پایش به‌روز نیست"
 
 from rdnet_speed import speed_test
 route_choice = Path("/var/lib/rdnet-bot/route-choice")
 speed_lock = asyncio.Lock()
 
-def preferred():
-    return "WireGuard" if route_choice.exists() and route_choice.read_text().strip()=="wg" else "Reality"
-
 def route_keys():
     return InlineKeyboardMarkup(inline_keyboard=[
         [InlineKeyboardButton(text="انتخاب Reality",callback_data="link:reality"),
          InlineKeyboardButton(text="انتخاب WireGuard",callback_data="link:wg")],
+        *([[InlineKeyboardButton(text="انتخاب WG-HetzNer",callback_data="link:hetz")]] if HAS_HETZ else []),
         [InlineKeyboardButton(text="🚀 تست سرعت ۳ × ۱۰ مگابایت",callback_data="link:speed")],
         [InlineKeyboardButton(text="🔄 وضعیت",callback_data="link:status")]])
 
 def route_text():
-    return link_report()[1]+"\nاولویت پنل • "+preferred()
+    return link_report()[1]+"\nتا وقتی مسیر سالم است، برگشت خودکار نداریم."
 
 @dp.message(Command("route"))
 async def route_status(m:Message):
@@ -193,37 +197,51 @@ async def route_button(q:CallbackQuery):
     if choice=="speed" and speed_lock.locked():
         return await q.answer("تست در حال اجراست")
     await q.answer()
-    if choice in ("wg","reality"):
+    if choice in ("wg","reality") or (choice=="hetz" and HAS_HETZ):
         tmp=route_choice.with_suffix(".tmp")
         tmp.write_text(choice)
         tmp.replace(route_choice)
-        return await q.message.answer("اولویت پنل ثبت شد. بعد از بررسی سلامت، مسیر تغییر می‌کند.\n"+route_text(),reply_markup=route_keys())
+        return await q.message.answer("درخواست ثبت شد. تغییر فقط بعد از دو تست موفق انجام می‌شود.\n"+route_text(),reply_markup=route_keys())
     if choice=="speed":
         async with speed_lock:
-            await q.message.answer("در حال دانلود سه فایل ۱۰ مگابایتی به ترتیب WireGuard، Reality و پنل")
+            await q.message.answer("در حال دانلود سه فایل ۱۰ مگابایتی به ترتیب WireGuard، Reality و "+("WG-HetzNer" if HAS_HETZ else "پنل"))
             result=await speed_test()
             return await q.message.answer("سرعت دانلود و زمان اولین بایت\n"+result+"\nمسیر فعلی پنل • "+link_report()[0][0],reply_markup=route_keys())
     await q.message.answer(route_text(),reply_markup=route_keys())
 
 
 async def link_alerts():
-    previous = None
-    candidate = None
+    route=None
+    last=None
+    levels=["ok"]*len(LINK_KEYS)
+    pending=[None]*len(LINK_KEYS)
     while True:
         try:
-            status,text = link_report()
-            if status == candidate and status != previous:
-                if previous is not None or status != (preferred(),True,True,True):
+            (active,values,stamp),text=link_report()
+            if stamp!=last:
+                messages=[]
+                if stamp==0:
+                    messages.append("⚠️ وقفه در پایش")
+                    pending=[None]*len(LINK_KEYS)
+                else:
+                    if last==0: messages.append("✅ پایش از سر گرفته شد")
+                    if route and active!=route:
+                        messages.append(f"🔀 تغییر واقعی مسیر از {route} به {active}")
+                    route=active
+                    for i,value in enumerate(values):
+                        if value!=levels[i] and pending[i]==value:
+                            messages.append({"down":"🔴 قطعی در تست HTTPS • ","slow":"🟠 کندی • ","ok":"✅ بازیابی • "}[value]+LINK_KEYS[i][1])
+                            levels[i]=value
+                        pending[i]=value
+                if messages:
                     with db() as c:
-                        owner = c.execute("SELECT tg_id FROM users WHERE role='owner'").fetchone()
+                        owner=c.execute("SELECT tg_id FROM users WHERE role='owner'").fetchone()
                     if owner:
-                        heading = "✅ مسیر اصلی برقرار است" if status == (preferred(),True,True,True) else "⚠️ تغییر وضعیت مسیر"
-                        await bot.send_message(owner[0],heading+"\n"+text)
-                previous = status
-            candidate = status
+                        await bot.send_message(owner[0],"\n".join(messages+[text]))
+                last=stamp
         except Exception:
             log.exception("Link notification failed")
-        await asyncio.sleep(45)
+        await asyncio.sleep(10)
 
 async def show_vpn_home(target):
     if not SE_HOST:

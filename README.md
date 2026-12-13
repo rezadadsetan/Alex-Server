@@ -1,5 +1,8 @@
 <div align="center">
 
+<a href="docs/SWEDEN.md">راهنمای مسیر سوم و هشدارهای تلگرام</a> · <a href="docs/FAQ.md">عیب‌یابی DNS ویندوز و L2TP</a>
+
+
 <img src="./assets/hero.svg" width="900" alt="Alex Server banner" />
 
 <br><br>

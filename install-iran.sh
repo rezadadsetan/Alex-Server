@@ -40,6 +40,13 @@ secret PANEL_PASS "3x-ui admin password"
 secret L2TP_PSK "L2TP/IPsec pre-shared key"
 
 ask SE_HOST "Second server IPv4"
+ask EXIT_IP "Expected public IPv4 after second gateway NAT" "$SE_HOST"
+python3 -c 'import ipaddress,sys; ipaddress.IPv4Address(sys.argv[1])' "$EXIT_IP"
+HETZ=0
+if [[ -n ${RDNET_RELAY_FILE:-} ]]; then
+  bash tools/install-relay check "$RDNET_RELAY_FILE" "$SE_HOST"
+  HETZ=1
+fi
 python3 -c 'import ipaddress,sys; ipaddress.IPv4Address(sys.argv[1])' "$SE_HOST"
 secret TELEGRAM_BOT_TOKEN "Telegram bot token from BotFather"
 [[ $TELEGRAM_BOT_TOKEN =~ ^[0-9]+:[a-zA-Z0-9_-]+$ ]]
@@ -116,7 +123,7 @@ chown -R rdnet-bot:rdnet-bot /var/lib/rdnet-se
 echo '["vless-list"]' | sudo -u rdnet-bot ssh -T -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=/var/lib/rdnet-se/hosts -i /var/lib/rdnet-se/key root@"$SE_HOST" | jq -e .users >/dev/null
 install -m750 tools/rdnet-{link-status,panel-route,panel-failover} /usr/local/sbin/
 install -m644 bot/rdnet-link.{service,timer} /etc/systemd/system/
-printf 'RDNET_SE_HOST=%s\nRDNET_EXIT_IP=%s\n' "$SE_HOST" "$SE_HOST" >/etc/rdnet-link.env
+printf 'RDNET_SE_HOST=%s\nRDNET_EXIT_IP=%s\nRDNET_HETZ=%s\n' "$SE_HOST" "$EXIT_IP" "$HETZ" >/etc/rdnet-link.env
 mkdir -p /etc/systemd/system/rdnet-bot.service.d
 echo '[Service]
 EnvironmentFile=/etc/rdnet-link.env' >/etc/systemd/system/rdnet-bot.service.d/link.conf
@@ -141,7 +148,16 @@ AccuracySec=3
 [Install]
 WantedBy=timers.target' >/etc/systemd/system/rdnet-panel-check.timer
 systemctl daemon-reload
-systemctl enable --now rdnet-reality rdnet-link.timer rdnet-panel-check.timer
+systemctl enable --now rdnet-reality
+if (( HETZ )); then
+  bash tools/install-relay install "$RDNET_RELAY_FILE" "$SE_HOST"
+fi
+systemctl start rdnet-link
+jq -e --arg h "$HETZ" '.wg and .reality and ($h=="0" or .hetz)' /run/rdnet-link.json
+# Choose Reality once on first install. Subsequent checks keep a healthy route.
+printf 'reality' > /var/lib/rdnet-bot/route-choice
+chown rdnet-bot:rdnet-bot /var/lib/rdnet-bot/route-choice
+systemctl enable --now rdnet-link.timer rdnet-panel-check.timer
 systemctl restart rdnet-bot
 systemctl start rdnet-panel-check
 systemctl start rdnet-link

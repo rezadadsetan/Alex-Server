@@ -3,44 +3,49 @@ set -eu
 exec 9>/run/rdnet-panel.lock
 flock -w 30 9 || exit 1
 pref=/var/lib/rdnet-bot/route-choice
-current=wg
-if jq -e 'any(.outbounds[]; .tag=="se-reality")' /usr/local/x-ui/bin/config.json >/dev/null; then
- current=reality
-fi
-desired=reality
-if [ -f "$pref" ] && [ ! -L "$pref" ] && [ "$(head -c 10 "$pref")" = wg ]; then desired=wg; fi
+current=$(jq -er '[.routing.rules[]|select(.network=="tcp,udp" or .network=="udp,tcp")][-1].outboundTag' /usr/local/x-ui/bin/config.json)
+case "$current" in se-reality) current=reality;; se-hetz) current=hetz;; egress) current=wg;; *) exit 1;; esac
 probe() {
  local opts
  case "$1" in
  wg) opts=(--interface wg-out);;
  reality) opts=(-x socks5h://127.0.0.1:10818);;
+ hetz) [[ ${RDNET_HETZ:-0} == 1 ]] || return 1; opts=(-x socks5h://127.0.0.1:10828);;
  panel) opts=(-x socks5h://127.0.0.1:10808);;
  *) return 1;;
  esac
- curl -4fsS --max-time 8 "${opts[@]}" https://1.1.1.1/cdn-cgi/trace | grep -Fxq "ip=${RDNET_EXIT_IP:?}"
+ curl -4fsS --max-time "${2:-6}" "${opts[@]}" https://1.1.1.1/cdn-cgi/trace | grep -Fxq "ip=${RDNET_EXIT_IP:?}"
 }
-apply_route() {
- if [ "$1" = reality ]; then
-  /usr/local/sbin/rdnet-panel-route primary
- else
-  /usr/local/sbin/rdnet-panel-route backup
+apply_route(){
+ case "$1" in reality) arg=primary;; wg) arg=backup;; hetz) arg=hetz;; *) return 1;; esac
+ /usr/local/sbin/rdnet-panel-route "$arg"
+}
+state=/run/rdnet-click
+stamp=$(stat -c '%i-%y' "$pref" 2>/dev/null || true)
+desired=
+if [[ -f "$pref" && ! -L "$pref" && "$stamp" != "$(cat "$state" 2>/dev/null || true)" ]]; then
+ echo "$stamp" > "$state"
+ if (( $(date +%s) - $(stat -c %Y "$pref") < 120 )); then
+  desired=$(head -c 10 "$pref")
  fi
-}
-if [ "$current" = "$desired" ]; then
- probe panel && exit 0
- sleep 4
- probe panel && exit 0
- if [ "$current" = reality ]; then desired=wg; else desired=reality; fi
- probe "$desired" || exit 1
+fi
+if [[ "$desired" =~ ^(wg|hetz|reality)$ && "$desired" != "$current" ]]; then
+ probe "$desired" 3 && probe "$desired" 3 || exit 1
 else
- probe "$desired" || exit 0
- sleep 6
- probe "$desired" || exit 0
+ probe panel 3 && exit 0
+ sleep 3
+ probe panel 3 && exit 0
+ desired=
+ for alt in reality wg hetz; do
+  [[ "$alt" != "$current" ]] || continue
+  if probe "$alt" 2 && probe "$alt" 2; then desired=$alt; break; fi
+ done
+ probe panel 3 && exit 0
+ [[ -n "$desired" ]] || exit 1
 fi
-if [ "$current" != "$desired" ]; then
- if ! apply_route "$desired" || ! (sleep 3; probe panel); then
-  apply_route "$current"
-  exit 1
- fi
+if ! apply_route "$desired" || ! (sleep 3; probe panel); then
+ apply_route "$current"
+ exit 1
 fi
+echo "Switch $current -> $desired"
 systemctl start rdnet-link.service

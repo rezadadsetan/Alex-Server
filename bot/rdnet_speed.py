@@ -1,3 +1,4 @@
+import os
 import asyncio
 import time
 
@@ -5,7 +6,7 @@ async def speed_test():
     paths = [
         ("WireGuard", ["--interface", "wg-out"]),
         ("Reality", ["-x", "socks5h://127.0.0.1:10818"]),
-        ("پنل", ["-x", "socks5h://127.0.0.1:10808"]),
+        ("WG-HetzNer", ["-x", "socks5h://127.0.0.1:10828"]) if os.getenv("RDNET_HETZ")=="1" else ("Panel", ["-x", "socks5h://127.0.0.1:10808"]),
     ]
     results = []
     for label, options in paths:

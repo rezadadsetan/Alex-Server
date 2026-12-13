@@ -1,0 +1,42 @@
+#!/bin/bash
+set -euo pipefail
+umask 077
+file=$2
+[[ $file == /* && -f $file && ! -L $file && $(stat -c '%u:%a' "$file") == 0:600 ]] || { echo "Use a root-owned 0600 relay JSON file"; exit 1; }
+conf=/etc/wireguard/WG-HetzNer.conf
+[[ ! -e $conf && ! -e /etc/alex-server/hetz.json && ! -e /etc/systemd/system/rdnet-hetz.service ]]
+[[ -z $(ss -Hlnut 'sport = :10828') && -z $(ip rule show priority 155) ]]
+[[ -z $(ip route show table 30155 2>/dev/null) && ! -e /sys/class/net/WG-HetzNer ]]
+generate() {
+python3 - "$file" "$3" <<'PY'
+import base64, ipaddress, json, sys
+d=json.load(open(sys.argv[1]))
+host=ipaddress.IPv4Address(sys.argv[2])
+relay=ipaddress.IPv4Address(d['relay'])
+addr=ipaddress.IPv4Address(d['address'])
+port=int(d['port'])
+if host==relay or not 1<=port<=65535: sys.exit('Invalid relay')
+for k in ('private','public'):
+    if len(base64.b64decode(d[k],validate=True))!=32: sys.exit('Invalid key')
+print(f'''[Interface]
+Address = {addr}/32
+PrivateKey = {d["private"]}
+MTU = 1280
+Table = off
+PostUp = ip route add {host}/32 dev %i table 30155 && ip rule add priority 155 oif %i lookup 30155
+PreDown = ip rule del priority 155 oif %i lookup 30155
+[Peer]
+PublicKey = {d["public"]}
+Endpoint = {relay}:{port}
+AllowedIPs = {host}/32
+PersistentKeepalive = 25''')
+PY
+}
+generate "$@" >/dev/null
+[[ $1 == install ]] || exit 0
+generate "$@" > "$conf"
+jq '.inbounds[0].port=10828 | .outbounds[0].streamSettings.sockopt.interface="WG-HetzNer"' /etc/alex-server/sweden-backup.json >/etc/alex-server/hetz.json
+sed 's/sweden-backup/hetz/;s/^After=.*/After=wg-quick@WG-HetzNer.service\nRequires=wg-quick@WG-HetzNer.service/' /etc/systemd/system/rdnet-reality.service >/etc/systemd/system/rdnet-hetz.service
+chmod 644 /etc/systemd/system/rdnet-hetz.service
+systemctl daemon-reload
+systemctl enable --now rdnet-hetz
