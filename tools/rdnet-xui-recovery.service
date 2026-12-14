@@ -1,0 +1,13 @@
+[Unit]
+Description=Recover failed RDNET x-ui from pinned local binary
+After=network-online.target
+[Service]
+Type=oneshot
+UMask=0077
+ExecStart=/usr/bin/python3 -I /var/lib/rdnet-xui-recovery/guard.py
+TimeoutStartSec=120
+NoNewPrivileges=yes
+ProtectHome=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ReadWritePaths=/var/lib/rdnet-xui-recovery /usr/local/x-ui

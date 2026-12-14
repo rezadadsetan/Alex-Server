@@ -190,6 +190,15 @@ Restart=on-failure
 [Install]
 WantedBy=multi-user.target' >/etc/systemd/system/rdnet-tun.service
 systemctl enable --now rdnet-tun
+recovery=/var/lib/rdnet-xui-recovery
+install -d -m700 "$recovery"
+python3 -I -c 'import hashlib,runpy,sys
+with open(sys.argv[1],"rb") as f:
+    if hashlib.file_digest(f,"sha256").hexdigest()!=runpy.run_path("tools/rdnet-xui-recovery.py")["HASH"]:
+        sys.exit("Unexpected panel build")' "$XUI_DIR/x-ui"
+install -m600 "$XUI_DIR/x-ui" "$recovery/verified"
+install -m600 tools/rdnet-xui-recovery.py "$recovery/guard.py"
+install -m644 tools/rdnet-xui-recovery.{service,timer} /etc/systemd/system/
 cd "$XUI_DIR"
 chmod +x x-ui bin/"$XRAY_BIN"
 openssl rand -hex 20 >/root/rdnet-panel-password
@@ -229,6 +238,7 @@ die(){ echo "$*" >&2; exit 1; }
 api add -H 'Content-Type: application/json' -d "$body" | jq -e .success
 echo '["vless-list"]' | /usr/local/sbin/rdnet-se | jq -e '.users|index("tehran-backup")!=null'
 if [[ -n "$profile" ]]; then activate_exit; fi
+systemctl enable --now rdnet-xui-recovery.timer
 echo "Return this public pairing line to Iran:"
 echo "$(awk '{print $2}' /etc/ssh/ssh_host_ed25519_key.pub) $(wg show wg-tehran public-key)"
 echo "Local panel /rdnet/ port 20530, user rdnet, password /root/rdnet-panel-password"

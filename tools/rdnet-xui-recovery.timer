@@ -1,0 +1,8 @@
+[Unit]
+Description=Check for failed RDNET panel
+[Timer]
+OnBootSec=90s
+OnUnitInactiveSec=60s
+AccuracySec=5s
+[Install]
+WantedBy=timers.target
